@@ -12,18 +12,17 @@ architecture is what it is; this file is the *how*.
      │  logos.module("peers_ui") → the QtRO replica
      ▼
   PeersUiBackend  (C++, src/)                     ← our code
-     │  modules().chat_module.<method>()          ← typed client, generated from the lidl
+     │  modules().peers_core.<method>()           ← typed client (builder 0.3.1 structs), from peers_core.lidl
      ▼
-  chat_module 0.2.2   (Rust, upstream, interface: cdylib)
-     │  logos-generic-chat / libchat @ 5c55c2ee   ← MLS
+  peers_core 0.4.0  (Rust, fork of logos-chat-module 03552a44, interface: cdylib)
+     │  peers-libchat (logos-messaging/logos-chat @ 25f062ab + graph-hiding Phase 1b, X-Wing, GroupV3)
      ▼
-  delivery_module v0.2.0  (Nim, upstream)  →  logos.test Waku fleet
+  delivery_module v0.4.0  (Nim/C++, upstream + rln_module chain)  →  logos.test / local Docker fleet
 ```
 
-**Pins are lockstep and deliberate.** `chat_module` v0.2.2 → `delivery_module` v0.2.0 →
-`logos-module-builder` 0.2.6, following upstream `logos-chat-ui` 0.2.2. Do not bump one alone:
-`chat_module`'s own flake documents that builder `master` breaks its providers, and a
-delivery-version mismatch leaves the QtRO client hanging on a 20s timeout instead of failing loudly.
+**Pins are lockstep and deliberate.** `peers_core` 0.4.0 → `delivery_module` v0.4.0 →
+`logos-module-builder` 0.3.1, following upstream `logos-chat-module` / `logos-chat-ui` 0.4.0. Do not bump one alone:
+a delivery-version mismatch leaves the QtRO client hanging on a 20s timeout instead of failing loudly.
 
 ---
 
@@ -69,8 +68,7 @@ module broke / reverted" because Basecamp silently refuses to load it. Always `l
 tar xzOf result/*.lgx manifest.json | python3 -c "import json,sys;print(json.load(sys.stdin)['manifestVersion'])"
 ```
 
-Must print `0.3.0`. An older builder produces `0.2.0`, which loads and then goes blank with no
-errors. Builder 0.2.6 emits `0.3.0` — verified against upstream `logos-chat-ui`'s own build.
+Must print `0.6.0` (builder 0.3.1 + `nix-bundle-lgx` — ships `assets/icon.png` 256×256, `assets/lidl/*.lidl`, and versioned dependency objects). An older builder produces `0.2.0`, which loads and then goes blank with no errors.
 
 Note `.lgx` is a **gzipped tar**, not a zip. `unzip` fails on it.
 
@@ -226,9 +224,11 @@ client is rejected before a conversation can form. See ADR 0007 and `docs/FORK-M
 
 **`peers_core` talks to Peers Android and NOT to stock Basecamp `chat_ui`.** Intended trade.
 
-Delivery pins the same entry node the phone uses (`msg.logos.live`). That switches delivery to its
-**flat** config shape, whose listening ports are FIXED — so two *pinned* instances cannot share a
-host. Anything running two locally sets `PEERS_DELIVERY_NODE=""`.
+Delivery pins the same entry node the phone uses (`msg.logos.live`) via delivery's **layered**
+config (`messagingOverrides.entry-node`), keeping OS-assigned listening ports so two instances can
+share a host without port contention. Automated scenario runners (`scripts/run-exchange.sh`) spin up
+a local `nwaku v0.40.0` delivery fleet (`tests/fleet/docker-compose.yml`, cluster 198, RLN off) via
+`LOGOS_CHAT_DELIVERY_CONFIG_PATH` so tests do not require funded LEZ RLN memberships on `logos.test`.
 
 ---
 

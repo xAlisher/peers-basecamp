@@ -14,7 +14,7 @@ than left to drift:
 ```bash
 # 1. rebase the Peers delta onto the new upstream rev
 git clone https://github.com/xAlisher/peers-libchat && cd peers-libchat
-git remote add upstream https://github.com/logos-messaging/libchat
+git remote add upstream https://github.com/logos-messaging/logos-chat
 git fetch upstream
 git rebase --onto <new-upstream-rev> upstream-base peers
 git branch -f upstream-base <new-upstream-rev>
@@ -56,13 +56,10 @@ compile error, it is a client that connects, forms no conversation, and reports
 
 ## Delivery entry node
 
-`peers_core` takes `ChatConfig.delivery_node` (a multiaddr) and pins it, so the desktop enters the
-cluster through the same node as Peers Android (`msg.logos.live`). `peers_ui` sets it by default.
+`peers_core` takes `ChatConfig.delivery_node` (a multiaddr) and pins it via delivery_module v0.4.0's
+**layered** config (`messagingOverrides.entry-node`), so the desktop enters the cluster through the
+same node as Peers Android (`msg.logos.live`) while keeping OS-assigned listening ports.
 
-It works by switching to delivery's **flat** config shape — bare `WakuNodeConf` keys, no
-`mode`/`messagingOverrides` wrappers. The layered shape accepts no entry-node key at all, and mixing
-the two is rejected. `preset` is valid flat too, so the network is kept.
-
-**Cost:** the flat parser uses FIXED listening ports, so two *pinned* instances cannot share a host.
-Anything running two locally (`scripts/run-exchange.sh`) sets `PEERS_DELIVERY_NODE=""` to get the
-layered shape back.
+For automated two-instance tests without funded `logos.test` RLN memberships, `peers_core` also
+honours upstream's `LOGOS_CHAT_DELIVERY_CONFIG_PATH` (used by `scripts/run-exchange.sh` with
+`tests/fleet/delivery.json` and `tests/fleet/docker-compose.yml`).

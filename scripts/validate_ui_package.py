@@ -15,6 +15,7 @@ from validate_core_package import (
     MAX_PACKAGE_ENTRIES,
     REQUIRED_LIBRARIES,
     VARIANT,
+    dependency_names,
     readelf,
     real_nonempty,
     validate_shared_object,
@@ -23,10 +24,10 @@ from validate_core_package import (
 PLUGIN = "peers_ui_plugin.so"
 REPLICA = "peers_ui_replica_factory.so"
 VIEW = "qml/PeersView.qml"
-ICON = "Peers_sidebar.png"
+LEGACY_ICON = "Peers_sidebar.png"
+ASSET_ICON = "assets/icon.png"
 METADATA = "metadata.json"
-RUNTIME_ASSETS = frozenset({
-    ICON,
+COMMON_RUNTIME_ASSETS = frozenset({
     METADATA,
     "qml/AddressCard.qml",
     "qml/BubbleActionMenu.qml",
@@ -52,20 +53,14 @@ RUNTIME_ASSETS = frozenset({
     "qml/icons/Peers_sidebar.png",
     "qml/qmldir",
 })
-EXPECTED_FILES = frozenset({
+COMMON_EXPECTED_FILES = frozenset({
     "manifest.json",
     "variant",
     PLUGIN,
     REPLICA,
     *REQUIRED_LIBRARIES,
-    *RUNTIME_ASSETS,
+    *COMMON_RUNTIME_ASSETS,
 })
-EXPECTED_DIRECTORIES = frozenset(
-    parent.as_posix()
-    for relative in EXPECTED_FILES
-    for parent in Path(relative).parents
-    if parent != Path(".")
-)
 
 
 def validate(root: Path) -> None:
@@ -93,14 +88,27 @@ def validate(root: Path) -> None:
     boost = [name for name in actual_files if name.startswith("libboost_system.so.")]
     if len(boost) != 1:
         raise ValueError("expected exactly one bundled Boost.System library")
-    expected_files = EXPECTED_FILES | {boost[0]}
+    if ASSET_ICON in actual_files and LEGACY_ICON not in actual_files:
+        expected_icon = ASSET_ICON
+    elif LEGACY_ICON in actual_files and ASSET_ICON not in actual_files:
+        expected_icon = LEGACY_ICON
+    else:
+        raise ValueError("expected exactly one packaged icon (assets/icon.png or Peers_sidebar.png)")
+    runtime_assets = COMMON_RUNTIME_ASSETS | {expected_icon}
+    expected_files = COMMON_EXPECTED_FILES | {expected_icon, boost[0]}
+    expected_directories = frozenset(
+        parent.as_posix()
+        for relative in expected_files
+        for parent in Path(relative).parents
+        if parent != Path(".")
+    )
     if actual_files != expected_files:
         missing = sorted(expected_files - actual_files)
         unexpected = sorted(actual_files - expected_files)
         raise ValueError(f"unexpected package tree: missing={missing}, unexpected={unexpected}")
-    if actual_directories != EXPECTED_DIRECTORIES:
-        missing = sorted(EXPECTED_DIRECTORIES - actual_directories)
-        unexpected = sorted(actual_directories - EXPECTED_DIRECTORIES)
+    if actual_directories != expected_directories:
+        missing = sorted(expected_directories - actual_directories)
+        unexpected = sorted(actual_directories - expected_directories)
         raise ValueError(f"unexpected package directories: missing={missing}, unexpected={unexpected}")
 
     variant = root / "variant"
@@ -116,17 +124,16 @@ def validate(root: Path) -> None:
         raise ValueError("manifest must be an object")
     if manifest.get("name") != "peers_ui" or manifest.get("type") != "ui_qml":
         raise ValueError("manifest is not the peers_ui package")
-    dependencies = manifest.get("dependencies")
-    if not isinstance(dependencies, list) or len(dependencies) != 2 \
-            or set(dependencies) != {"peers_core", "delivery_module"}:
+    dependencies = dependency_names(manifest.get("dependencies"))
+    if len(dependencies) != 2 or set(dependencies) != {"peers_core", "delivery_module"}:
         raise ValueError("manifest does not declare required dependencies")
     main = manifest.get("main")
     if main != {VARIANT: PLUGIN}:
         raise ValueError("manifest has an unexpected linux-amd64 entry point")
-    if manifest.get("view") != VIEW or manifest.get("icon") != ICON:
+    if manifest.get("view") != VIEW or manifest.get("icon") != expected_icon:
         raise ValueError("manifest has an unexpected view or icon")
 
-    for relative in RUNTIME_ASSETS:
+    for relative in runtime_assets:
         if not real_nonempty(root / relative):
             raise ValueError(f"missing or invalid {relative}")
     for relative in (PLUGIN, REPLICA, *REQUIRED_LIBRARIES):

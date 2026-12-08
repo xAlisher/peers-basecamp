@@ -134,11 +134,13 @@ private:
     // ── event handlers (positional args, in lidl declaration order) ─────────
     void applyMessageReceived(const QVariantList& a);
     void applyMessageSent(const QVariantList& a);
+    void applyMessageDelivered(const QVariantList& a);
     void applyConversationCreated(const QVariantList& a);
     void applyConversationUpdated(const QVariantList& a);
     void applyMembersChanged(const QVariantList& a);
     void applyConversationDeleted(const QVariantList& a);
-    void applyDeliveryState(const QString& state, const QString& detail);
+    void applyDisplayNameChanged(const QVariantList& a);
+    void applyDeliveryState(const QString& state, const QString& detail, bool adopted = false);
 
     // ── plumbing ────────────────────────────────────────────────────────────
     // Runs `work` on the next event-loop turn. See invariant 1 above.

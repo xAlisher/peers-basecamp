@@ -65,6 +65,10 @@ SC=$(mktemp -d /extra/tmp/peers-lgx-XXXX)
 python3 -B scripts/safe_extract_lgx.py "$UI_LGX" "$SC"
 UI_STAGE=$(mktemp -d /extra/tmp/peers-ui-stage-XXXX)
 cp -rf "$SC/variants/linux-amd64/." "$UI_STAGE/"
+if [ -f "$SC/assets/icon.png" ]; then
+  mkdir -p "$UI_STAGE/assets"
+  cp -f "$SC/assets/icon.png" "$UI_STAGE/assets/icon.png"
+fi
 cp -f "$SC/manifest.json" "$UI_STAGE/manifest.json"
 printf 'linux-amd64' > "$UI_STAGE/variant"
 chmod -R u+w "$UI_STAGE"
@@ -119,7 +123,8 @@ echo "  modules/peers_core  ok"
 fail=0
 for dep in $(python3 -c "
 import json
-print(' '.join(json.load(open('$GUI/plugins/peers_ui/manifest.json')).get('dependencies', [])))
+deps = json.load(open('$GUI/plugins/peers_ui/manifest.json')).get('dependencies', [])
+print(' '.join(d['name'] if isinstance(d, dict) else d for d in deps))
 " 2>/dev/null); do
   n=$(ls -A "$GUI/modules/$dep" 2>/dev/null | wc -l)
   if [ "$n" -eq 0 ]; then

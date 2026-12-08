@@ -30,6 +30,8 @@ WORK=${WORK:-/extra/tmp/peers-exchange}
 A_PORT=${A_PORT:-5591}
 B_PORT=${B_PORT:-5592}
 
+STARTED_FLEET=0
+
 reap() { # kill anything of ours still running
   for n in alice bob; do
     if [ -f "$WORK/$n.pgid" ]; then
@@ -38,6 +40,10 @@ reap() { # kill anything of ours still running
   done
   pkill -f '[l]ogos-standalone-app-bin' 2>/dev/null
   pkill -f '[l]ogos_host_qt' 2>/dev/null
+  pkill -f '[u]i-host' 2>/dev/null
+  if [ "$STARTED_FLEET" -eq 1 ]; then
+    docker compose -f tests/fleet/docker-compose.yml down -v >/dev/null 2>&1 || true
+  fi
   sleep 2
 }
 
@@ -63,16 +69,23 @@ done
 rm -rf "$WORK"; mkdir -p "$WORK/alice" "$WORK/bob"
 trap reap EXIT
 
+# Local delivery fleet (cluster 198, RLN off) is used when LOCAL_FLEET=1 and
+# LOGOS_CHAT_DELIVERY_CONFIG_PATH is unset and docker is available; otherwise
+# LOGOS_CHAT_DELIVERY_PRESET (default logos.dev for RLN-free test runs) applies.
+if [ -z "${LOGOS_CHAT_DELIVERY_CONFIG_PATH:-}" ] && [ "${LOCAL_FLEET:-1}" = "1" ] && command -v docker >/dev/null 2>&1; then
+  echo "starting local delivery fleet (tests/fleet/docker-compose.yml)..."
+  STARTED_FLEET=1
+  docker compose -f tests/fleet/docker-compose.yml up -d --wait
+  export LOGOS_CHAT_DELIVERY_CONFIG_PATH="$PWD/tests/fleet/delivery.json"
+fi
+
 # Hosted uploads use anonymous one-use grants. Keep the legacy bearer explicitly
 # absent so this harness cannot accidentally prove a credential-dependent path.
 # Capability-bearing downloads remain tokenless; capless legacy downloads fail.
 export PEERS_STORAGE_BASE="${PEERS_STORAGE_BASE:-https://msg.logos.live/s/api/storage/v1}"
 
-# Two instances on ONE host must NOT pin a delivery entry node. Pinning switches
-# delivery to the flat config shape, whose listening ports are FIXED — so the
-# second instance collides with the first. Unpinned uses the layered shape, which
-# leaves every port OS-assigned. Empty here means "use the preset's own nodes".
 export PEERS_DELIVERY_NODE="${PEERS_DELIVERY_NODE-}"
+export LOGOS_CHAT_DELIVERY_PRESET="${LOGOS_CHAT_DELIVERY_PRESET:-logos.dev}"
 
 launch() { # name, user-dir, inspector port
   ( cd "$MOD" && \
@@ -80,6 +93,8 @@ launch() { # name, user-dir, inspector port
     QT_QPA_PLATFORM=offscreen QML_INSPECTOR_PORT="$3" TMPDIR=/extra/tmp \
     PEERS_STORAGE_BASE="$PEERS_STORAGE_BASE" \
     PEERS_DELIVERY_NODE="$PEERS_DELIVERY_NODE" \
+    LOGOS_CHAT_DELIVERY_PRESET="$LOGOS_CHAT_DELIVERY_PRESET" \
+    ${LOGOS_CHAT_DELIVERY_CONFIG_PATH:+LOGOS_CHAT_DELIVERY_CONFIG_PATH="$LOGOS_CHAT_DELIVERY_CONFIG_PATH"} \
     setsid nix run . --accept-flake-config -- --user-dir "$2" \
       > "$WORK/$1.log" 2>&1 &
     echo $! > "$WORK/$1.pgid" )   # setsid makes the child its own group leader

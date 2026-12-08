@@ -27,6 +27,24 @@ EXPECTED_FILES = frozenset({
 })
 
 
+def dependency_names(dependencies: object) -> list[str]:
+    """Extract dependency module names from legacy string or v0.6.0 object lists."""
+    if not isinstance(dependencies, list):
+        raise ValueError("manifest dependencies must be a list")
+    names: list[str] = []
+    for entry in dependencies:
+        if isinstance(entry, str) and entry:
+            names.append(entry)
+        elif isinstance(entry, dict) and isinstance(entry.get("name"), str) and entry["name"]:
+            version = entry.get("version")
+            if version is not None and not isinstance(version, str):
+                raise ValueError("manifest dependency version must be a string")
+            names.append(entry["name"])
+        else:
+            raise ValueError("manifest contains an invalid dependency entry")
+    return names
+
+
 def real_nonempty(path: Path) -> bool:
     return not path.is_symlink() and path.is_file() and path.stat().st_size > 0
 
@@ -112,8 +130,7 @@ def validate(root: Path) -> None:
         raise ValueError("manifest must be an object")
     if manifest.get("name") != "peers_core" or manifest.get("type") != "core":
         raise ValueError("manifest is not the peers_core package")
-    dependencies = manifest.get("dependencies")
-    if dependencies != ["delivery_module"]:
+    if dependency_names(manifest.get("dependencies")) != ["delivery_module"]:
         raise ValueError("manifest does not declare delivery_module")
     main = manifest.get("main")
     if main != {VARIANT: PLUGIN}:

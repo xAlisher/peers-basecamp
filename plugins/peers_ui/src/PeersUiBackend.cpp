@@ -138,16 +138,20 @@ void PeersUiBackend::initialiseModule()
 
     // ChatConfig reaches the module untyped: there is no generated struct for a
     // record in parameter position, so the wire shape IS the contract.
+    const QByteArray presetEnv = qgetenv("LOGOS_CHAT_DELIVERY_PRESET");
+    const QString deliveryPreset = presetEnv.isEmpty()
+        ? QString::fromLatin1(kDefaultDeliveryPreset)
+        : QString::fromUtf8(presetEnv);
     const QByteArray nodeEnv = qgetenv("PEERS_DELIVERY_NODE");
     const QString deliveryNode = nodeEnv.isNull()
         ? QString::fromLatin1(kDefaultDeliveryNode)
         : QString::fromUtf8(nodeEnv);   // set-but-empty deliberately means "use the preset"
 
-    const QVariantMap config{
-        { QStringLiteral("delivery_preset"), QString::fromLatin1(kDefaultDeliveryPreset) },
-        { QStringLiteral("delivery_node"), deliveryNode },
-        { QStringLiteral("log_level"), QString::fromLatin1(kChatLogLevel) },
-    };
+    PeersCore::ChatConfig config;
+    config.delivery_preset = deliveryPreset;
+    if (!deliveryNode.isEmpty())
+        config.delivery_node = deliveryNode;
+    config.log_level = QString::fromLatin1(kChatLogLevel);
     if (!deliveryNode.isEmpty())
         setStatusDetail(QStringLiteral("pinning %1").arg(deliveryNode.section('/', 2, 2)));
 
@@ -171,9 +175,8 @@ void PeersUiBackend::initialiseModule()
 
     // Seed status from the snapshot, in case delivery_state_changed fired
     // during init() before the listener existed.
-    const QVariantMap status = modules().peers_core.status().toMap();
-    applyDeliveryState(status.value(QStringLiteral("delivery_state")).toString(),
-                       status.value(QStringLiteral("detail")).toString());
+    const PeersCore::Status status = modules().peers_core.status();
+    applyDeliveryState(status.delivery_state, status.detail, status.delivery_adopted);
 
     startHealthProbe();
 }
@@ -189,6 +192,8 @@ void PeersUiBackend::subscribeToEvents()
             [this](const QVariantList& a) { applyMessageReceived(a); });
     chat.on(QStringLiteral("message_sent"),
             [this](const QVariantList& a) { applyMessageSent(a); });
+    chat.on(QStringLiteral("message_delivered"),
+            [this](const QVariantList& a) { applyMessageDelivered(a); });
     chat.on(QStringLiteral("conversation_created"),
             [this](const QVariantList& a) { applyConversationCreated(a); });
     chat.on(QStringLiteral("conversation_updated"),
@@ -197,8 +202,10 @@ void PeersUiBackend::subscribeToEvents()
             [this](const QVariantList& a) { applyMembersChanged(a); });
     chat.on(QStringLiteral("conversation_deleted"),
             [this](const QVariantList& a) { applyConversationDeleted(a); });
+    chat.on(QStringLiteral("display_name_changed"),
+            [this](const QVariantList& a) { applyDisplayNameChanged(a); });
     chat.on(QStringLiteral("delivery_state_changed"), [this](const QVariantList& a) {
-        applyDeliveryState(a.value(0).toString(), a.value(1).toString());
+        applyDeliveryState(a.value(0).toString(), a.value(1).toString(), a.value(2).toBool());
     });
 }
 
@@ -233,6 +240,9 @@ void PeersUiBackend::refreshMyAddress()
         return;
     setMyAddress(address);
     setMyLabel(shortLabel(address));
+    const QString published = modules().peers_core.get_display_name(address);
+    if (!published.isEmpty() && myDisplayName().isEmpty())
+        setMyDisplayName(published);
 }
 
 void PeersUiBackend::refreshConversations()
@@ -240,20 +250,23 @@ void PeersUiBackend::refreshConversations()
     if (!m_moduleInitialised)
         return;
 
-    const QVariantList convos = modules().peers_core.list_conversations();
+    const QList<PeersCore::Conversation> convos = modules().peers_core.list_conversations();
 
     QJsonArray rows;
-    for (const QVariant& v : convos) {
-        const QVariantMap c = v.toMap();
-        const QString convoId = c.value(QStringLiteral("convo_id")).toString();
-        const QString kind = c.value(QStringLiteral("kind")).toString();
-        const bool isGroup = kind == QLatin1String("group");
+    for (const PeersCore::Conversation& c : convos) {
+        const QString& convoId = c.convo_id;
+        const bool isGroup = c.kind == QLatin1String("group");
+        const QString name = c.name.value_or(QString());
+        const QString nickname = c.nickname.value_or(QString());
+        const QString description = c.description.value_or(QString());
+        const QString protocol = c.protocol.value_or(QString());
+        const QString peer = c.peer.value_or(QString());
 
         // A group's shared name wins; then the local-only nickname; then the
         // short form of the id. Peers never shows a bare empty row.
-        QString display = c.value(QStringLiteral("name")).toString();
+        QString display = name;
         if (display.isEmpty())
-            display = c.value(QStringLiteral("nickname")).toString();
+            display = nickname;
         if (display.isEmpty())
             display = shortLabel(convoId);
 
@@ -264,7 +277,7 @@ void PeersUiBackend::refreshConversations()
         // or pin it is a folded control marker with no display text and the row
         // would go blank. Keep the last renderable preview instead — Android
         // shows the last renderable message for the same reason.
-        const QString rawPreview = c.value(QStringLiteral("preview")).toString();
+        const QString rawPreview = c.preview.value_or(QString());
         QString preview = ContentMarkers::previewText(rawPreview);
         if (preview.isEmpty())
             preview = m_lastPreview.value(convoId);
@@ -275,15 +288,17 @@ void PeersUiBackend::refreshConversations()
             { QStringLiteral("convoId"), convoId },
             { QStringLiteral("displayName"), display },
             { QStringLiteral("isGroup"), isGroup },
-            { QStringLiteral("description"), c.value(QStringLiteral("description")).toString() },
-            { QStringLiteral("nickname"), c.value(QStringLiteral("nickname")).toString() },
-            { QStringLiteral("messageCount"), c.value(QStringLiteral("message_count")).toInt() },
-            { QStringLiteral("lastActivityMs"),
-              c.value(QStringLiteral("last_activity_ms")).toLongLong() },
+            { QStringLiteral("protocol"), protocol },
+            { QStringLiteral("peer"), peer },
+            { QStringLiteral("historyOnly"), c.history_only },
+            { QStringLiteral("description"), description },
+            { QStringLiteral("nickname"), nickname },
+            { QStringLiteral("messageCount"), static_cast<qint64>(c.message_count) },
+            { QStringLiteral("lastActivityMs"), static_cast<qint64>(c.last_activity_ms) },
             { QStringLiteral("preview"), preview },
-            // The identicon seed: the peer address for a 1:1, the shared convo
-            // id for a group — matching Peers.
-            { QStringLiteral("avatarSeed"), convoId },
+            // The identicon seed: the peer address for a 1:1 (when known), the
+            // shared convo id for a group — matching Peers.
+            { QStringLiteral("avatarSeed"), (!isGroup && !peer.isEmpty()) ? peer : convoId },
             { QStringLiteral("avatarKind"),
               isGroup ? QStringLiteral("group") : QStringLiteral("contact") },
         };
@@ -301,7 +316,7 @@ bool PeersUiBackend::loadMessages(const QString& convoId)
     // A failed read comes back as an empty list, so ask for the error too: an
     // empty thread and an unreachable module must not look alike.
     logos::CallError err;
-    const QVariantList msgs = modules().peers_core.get_messages(convoId, &err);
+    const QList<PeersCore::Message> msgs = modules().peers_core.get_messages(convoId, &err);
     if (!err.ok()) {
         reportFailure(QStringLiteral("Could not load messages"),
                       QString::fromStdString(err.message));
@@ -330,27 +345,24 @@ bool PeersUiBackend::loadMessages(const QString& convoId)
 
     const QString me = myAddress();
 
-    auto authorOf = [&](const QVariantMap& m) {
+    auto authorOf = [&](const PeersCore::Message& m) {
         // The key is hashed over (author, raw body); for our own messages the
         // wire carries no sender, so it is this account.
-        return m.value(QStringLiteral("from_self")).toBool()
-            ? me
-            : m.value(QStringLiteral("sender")).toString();
+        return m.from_self ? me : m.sender.value_or(QString());
     };
 
-    for (const QVariant& v : msgs) {
-        const QVariantMap m = v.toMap();
-        const QString content = m.value(QStringLiteral("content")).toString();
+    for (const PeersCore::Message& m : msgs) {
+        const QString& content = m.content;
         const ContentMarkers::Kind kind = ContentMarkers::classify(content);
 
         if (!ContentMarkers::isFolded(kind)) {
             // Index every renderable message by its key so replies can resolve
             // the text they quote.
             const QString k = ContentMarkers::messageKey(authorOf(m), content);
-            const QString sender = m.value(QStringLiteral("sender")).toString();
+            const QString sender = m.sender.value_or(QString());
             textByKey.insert(k, ContentMarkers::previewText(content));
             senderByKey.insert(k,
-                               m.value(QStringLiteral("from_self")).toBool()
+                               m.from_self
                                    ? QStringLiteral("You")
                                    : (sender.isEmpty() ? QStringLiteral("Peer")
                                                        : displayFor(sender)));
@@ -378,9 +390,7 @@ bool PeersUiBackend::loadMessages(const QString& convoId)
         if (emoji.isEmpty())
             continue;
         // Who reacted: this account for our own, else the sender's address.
-        const QString reactor = m.value(QStringLiteral("from_self")).toBool()
-            ? me
-            : m.value(QStringLiteral("sender")).toString();
+        const QString reactor = m.from_self ? me : m.sender.value_or(QString());
 
         Fold& f = reactions[target];
         if (o.value(QStringLiteral("add")).toBool()) {
@@ -395,15 +405,14 @@ bool PeersUiBackend::loadMessages(const QString& convoId)
     QJsonArray rows;
     QJsonObject pinnedRow;
 
-    for (const QVariant& v : msgs) {
-        const QVariantMap m = v.toMap();
-        const QString content = m.value(QStringLiteral("content")).toString();
+    for (const PeersCore::Message& m : msgs) {
+        const QString& content = m.content;
         const ContentMarkers::Kind kind = ContentMarkers::classify(content);
         if (ContentMarkers::isFolded(kind))
             continue;   // control markers never render as a bubble
 
-        const bool fromSelf = m.value(QStringLiteral("from_self")).toBool();
-        const QString sender = m.value(QStringLiteral("sender")).toString();
+        const bool fromSelf = m.from_self;
+        const QString sender = m.sender.value_or(QString());
 
         // Decode once, here — QML never sees a raw marker string.
         QJsonObject row = ContentMarkers::decodeToJson(content);
@@ -430,8 +439,9 @@ bool PeersUiBackend::loadMessages(const QString& convoId)
             && !ContentMarkers::containsHostedReference(content))
             row.insert(QStringLiteral("raw"), content);
         row.insert(QStringLiteral("fromSelf"), fromSelf);
-        row.insert(QStringLiteral("timestampMs"),
-                   m.value(QStringLiteral("timestamp_ms")).toDouble());
+        row.insert(QStringLiteral("messageId"), m.message_id.value_or(QString()));
+        row.insert(QStringLiteral("delivered"), m.delivered);
+        row.insert(QStringLiteral("timestampMs"), static_cast<double>(m.timestamp_ms));
         row.insert(QStringLiteral("sender"), sender);
         row.insert(QStringLiteral("senderLabel"),
                    sender.isEmpty() ? QStringLiteral("Peer") : displayFor(sender));
@@ -769,6 +779,15 @@ void PeersUiBackend::applyMessageSent(const QVariantList& a)
     });
 }
 
+void PeersUiBackend::applyMessageDelivered(const QVariantList& a)
+{
+    const QString convoId = a.value(0).toString();
+    deferToEventLoop([this, convoId] {
+        if (convoId == currentConversationId() && loadMessages(convoId))
+            setLoadedConversationId(convoId);
+    });
+}
+
 void PeersUiBackend::applyConversationCreated(const QVariantList& a)
 {
     // conversation_created(convo_id, is_outgoing, peer_label, kind, name, desc)
@@ -811,12 +830,27 @@ void PeersUiBackend::applyConversationDeleted(const QVariantList& a)
     });
 }
 
-void PeersUiBackend::applyDeliveryState(const QString& state, const QString& detail)
+void PeersUiBackend::applyDisplayNameChanged(const QVariantList& a)
 {
-    setStatusDetail(detail);
+    const QString address = a.value(0).toString();
+    const QString name = a.value(1).toString();
+    if (!address.isEmpty() && address == myAddress() && !name.isEmpty())
+        setMyDisplayName(name);
+    deferToEventLoop([this] { refreshConversations(); });
+}
+
+void PeersUiBackend::applyDeliveryState(const QString& state, const QString& detail, bool adopted)
+{
+    QString shown = detail;
+    if (adopted && shown.isEmpty())
+        shown = QStringLiteral("using running delivery node");
+    setStatusDetail(shown);
 
     const bool online = state.compare(QLatin1String("online"), Qt::CaseInsensitive) == 0
         || state.compare(QLatin1String("connected"), Qt::CaseInsensitive) == 0;
+    const bool offline = state.compare(QLatin1String("offline"), Qt::CaseInsensitive) == 0;
+    const bool err = state.compare(QLatin1String("error"), Qt::CaseInsensitive) == 0;
+    const bool stopped = state.compare(QLatin1String("stopped"), Qt::CaseInsensitive) == 0;
 
     if (online) {
         const bool wasOffline = chatStatus() != PeersUiBackendSimpleSource::Online;
@@ -831,6 +865,13 @@ void PeersUiBackend::applyDeliveryState(const QString& state, const QString& det
                     setLoadedConversationId(id);
             });
         }
+    } else if (err) {
+        setChatStatus(PeersUiBackendSimpleSource::Error);
+    } else if (stopped) {
+        setChatStatus(PeersUiBackendSimpleSource::Stopped);
+    } else if (offline && chatStatus() == PeersUiBackendSimpleSource::Online) {
+        // v0.4.0 reports transient "offline" while reconnecting after node start;
+        // sends still queue and retry, so avoid locking out the composer.
     } else if (m_moduleInitialised) {
         setChatStatus(PeersUiBackendSimpleSource::Initialising);
     }
@@ -851,7 +892,8 @@ void PeersUiBackend::addGroupMember(QString conversationId, QString peerAddress)
     const QString addr = peerAddress.trimmed();
     if (conversationId.isEmpty() || addr.isEmpty())
         return;
-    const LogosResult res = modules().peers_core.add_group_member(conversationId, addr);
+    const LogosResult res =
+        modules().peers_core.add_group_members(conversationId, QStringList{ addr });
     if (!res.success) {
         reportFailure(QStringLiteral("Could not add the member"), res.getError<QString>());
         return;
@@ -882,17 +924,16 @@ void PeersUiBackend::refreshMembers()
         return;
     }
 
-    const QVariantList members = modules().peers_core.list_group_members(convoId);
+    const QList<PeersCore::GroupMember> members = modules().peers_core.list_group_members(convoId);
 
     QJsonArray rows;
     int committed = 0;
     int pendingCount = 0;
     QString peerAddress;
 
-    for (const QVariant& v : members) {
-        const QVariantMap m = v.toMap();
-        const QString address = m.value(QStringLiteral("address")).toString();
-        const bool pending = m.value(QStringLiteral("pending")).toBool();
+    for (const PeersCore::GroupMember& m : members) {
+        const QString& address = m.address;
+        const bool pending = m.pending;
         const bool isSelf = !address.isEmpty() && address == myAddress();
 
         if (pending)
@@ -1697,10 +1738,14 @@ void PeersUiBackend::sendContactCard(QString conversationId, QString address)
 }
 void PeersUiBackend::setDisplayName(QString name)
 {
-    setMyDisplayName(name);
-    m_settings.insert(QStringLiteral("displayName"), name);
+    const QString trimmed = name.trimmed();
+    setMyDisplayName(trimmed);
+    m_settings.insert(QStringLiteral("displayName"), trimmed);
     saveState();
-    const LogosResult res = modules().peers_core.set_installation_name(name);
+    // v0.4.0 set_display_name publishes to the account log and rejects empty strings.
+    if (trimmed.isEmpty() || !m_moduleInitialised)
+        return;
+    const LogosResult res = modules().peers_core.set_display_name(trimmed);
     if (!res.success)
         reportFailure(QStringLiteral("Could not set the display name"), res.getError<QString>());
 }

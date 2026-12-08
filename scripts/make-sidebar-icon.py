@@ -16,8 +16,8 @@ KIND_PREFIX = "c:"
 RAMP = ["#B8420E", "#FF5000", "#FF7A33", "#FFB27A", "#FFE4D0"]
 GROUND = "#0A0A0A"
 N = 5
-SIZE = 64
-SUPERSAMPLE = 8  # draw large, downscale -> clean rounded corners without a shader
+SIZE = 256
+SUPERSAMPLE = 4  # draw large, downscale -> clean rounded corners without a shader
 
 U32 = 0xFFFFFFFF
 
@@ -86,7 +86,7 @@ def main() -> None:
     img.putalpha(mask)
     img = img.resize((SIZE, SIZE), Image.LANCZOS)
 
-    out = "qml/icons/Peers_sidebar.png"
+    out = "plugins/peers_ui/qml/icons/Peers_sidebar.png"
     img.save(out)
     print(f"wrote {out} ({SIZE}x{SIZE}), {len(cells(SEED))} cells from seed '{SEED}'")
 

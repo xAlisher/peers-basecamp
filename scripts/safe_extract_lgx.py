@@ -13,6 +13,8 @@ MAX_ENTRIES = 4096
 MAX_FILE_BYTES = 512 * 1024 * 1024
 MAX_TOTAL_BYTES = 1024 * 1024 * 1024
 VARIANT_PREFIX = PurePosixPath("variants/linux-amd64")
+ASSETS_PREFIX = PurePosixPath("assets")
+ASSETS_LIDL_PREFIX = PurePosixPath("assets/lidl")
 
 
 def normalized(name: str) -> PurePosixPath:
@@ -45,10 +47,19 @@ def extract(archive: Path, destination: Path) -> None:
             if not member.isdir() and not member.isfile():
                 raise ValueError(f"package contains link or special node: {path}")
             if member.isdir():
-                if path not in {PurePosixPath("variants"), VARIANT_PREFIX} \
-                        and VARIANT_PREFIX not in path.parents:
+                if path not in {
+                    PurePosixPath("variants"),
+                    VARIANT_PREFIX,
+                    ASSETS_PREFIX,
+                    ASSETS_LIDL_PREFIX,
+                } and VARIANT_PREFIX not in path.parents:
                     raise ValueError(f"unexpected package directory: {path}")
-            elif path != PurePosixPath("manifest.json") and VARIANT_PREFIX not in path.parents:
+            elif (
+                path != PurePosixPath("manifest.json")
+                and path != PurePosixPath("assets/icon.png")
+                and not (path.parent == ASSETS_LIDL_PREFIX and path.suffix == ".lidl")
+                and VARIANT_PREFIX not in path.parents
+            ):
                 raise ValueError(f"unexpected package file: {path}")
             if member.isfile():
                 if member.size < 0 or member.size > MAX_FILE_BYTES:

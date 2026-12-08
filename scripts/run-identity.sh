@@ -31,6 +31,7 @@ launch() {
   ( cd "$MOD" && \
     QT_QPA_PLATFORM=offscreen QML_INSPECTOR_PORT="$PORT" TMPDIR=/extra/tmp \
     PEERS_DELIVERY_NODE="" \
+    LOGOS_CHAT_DELIVERY_PRESET="${LOGOS_CHAT_DELIVERY_PRESET:-logos.dev}" \
     setsid nix run . --accept-flake-config -- --user-dir "$DIR" > "$LOG" 2>&1 & )
   for i in $(seq 1 60); do
     ss -tln 2>/dev/null | grep -q ":$PORT " && return 0
@@ -49,12 +50,12 @@ launch || exit 1
 node tests/identity-persists.mjs "$PORT" first "$STATE" || { kill_all; exit 1; }
 kill_all
 
-keys=$(find "$DIR" -name identity.key 2>/dev/null | head -1)
-if [ -z "$keys" ]; then
-  echo "FAILED: no identity.key was written — nothing can survive a restart." >&2
+db=$(find "$DIR" -name chat.db 2>/dev/null | head -1)
+if [ -z "$db" ]; then
+  echo "FAILED: no chat.db was written — nothing can survive a restart." >&2
   exit 1
 fi
-echo "identity.key: $keys ($(stat -c%s "$keys") bytes, mode $(stat -c%a "$keys"))"
+echo "chat.db: $db ($(stat -c%s "$db") bytes)"
 
 echo "── second launch (SAME user-dir: must rehydrate) ──"
 launch || exit 1

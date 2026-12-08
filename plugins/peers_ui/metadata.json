@@ -1,7 +1,7 @@
 {
   "name": "peers_ui",
   "display_name": "Peers",
-  "version": "0.1.0",
+  "version": "0.4.0",
   "type": "ui_qml",
   "interface": "universal",
   "category": "chat",
@@ -10,19 +10,13 @@
   "view": "qml/PeersView.qml",
   "icon": "qml/icons/Peers_sidebar.png",
   "dependencies": [
-    "peers_core",
-    "delivery_module"
+    { "name": "peers_core", "version": ">=0.4.0" },
+    { "name": "delivery_module", "version": ">=0.4.0" }
   ],
   "codegen": {
     "rep": "src/peers_ui.rep",
     "backend_class": "PeersUiBackend",
     "backend_header": "PeersUiBackend.h"
-  },
-  "dependency_overrides": {
-    "delivery_module": {
-      "input": "peers_core",
-      "file": "rust-lib/deps/delivery_module.lidl"
-    }
   },
   "nix": {
     "packages": {
@@ -32,7 +26,6 @@
       "runtime": [
         "qt6.qtdeclarative",
         "zstd",
-        "krb5",
         "abseil-cpp",
         "openssl",
         "ffmpeg"
